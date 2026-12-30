@@ -1,4 +1,5 @@
 #include "asphalt8.hpp"
+#include "xtea.hpp"
 
 #include <algorithm>
 #include <array>
@@ -38,7 +39,6 @@ constexpr u8 kDataMagic[144] = {
 };
 
 constexpr std::size_t kCopies = 10;
-constexpr u32 kDelta = 0x9E3779B9;
 
 [[noreturn]] void fail(const char* why) { throw std::runtime_error(why); }
 
@@ -67,39 +67,18 @@ u32 crc32(View data) {
     return ~c;
 }
 
-// XTEA, 32 rounds. The key is the game's key string XOR-folded into 16 bytes.
-Bytes xtea(View in, Kind kind, bool enc) {
+// The XTEA key is the game's key string XOR-folded into 16 bytes.
+xtea::Key deriveKey(Kind kind) {
     const std::string_view source = kind == Kind::Settings
         ? "trying to map a file opened for writing !"
         : "ERROR: cannot open stream '%s'";
 
     std::array<u8, 16> folded{};
     for (std::size_t i = 0; i < source.size(); ++i) folded[i & 15] ^= u8(source[i]);
-    u32 k[4];
-    for (int i = 0; i < 4; ++i) k[i] = load32(&folded[i * 4]);
 
-    auto mix = [](u32 v) { return v + (v << 4 ^ v >> 5); };
-
-    Bytes out;
-    out.reserve(in.size());
-    for (std::size_t i = 0; i + 8 <= in.size(); i += 8) {
-        u32 a = load32(&in[i]), b = load32(&in[i + 4]);
-        u32 sum = enc ? 0 : kDelta * 32;
-        for (int r = 0; r < 32; ++r) {
-            if (enc) {
-                a += mix(b) ^ (sum + k[sum & 3]);
-                sum += kDelta;
-                b += mix(a) ^ (sum + k[sum >> 11 & 3]);
-            } else {
-                b -= mix(a) ^ (sum + k[sum >> 11 & 3]);
-                sum -= kDelta;
-                a -= mix(b) ^ (sum + k[sum & 3]);
-            }
-        }
-        put(out, a, 4);
-        put(out, b, 4);
-    }
-    return out;
+    xtea::Key key;
+    for (int i = 0; i < 4; ++i) key[i] = load32(&folded[i * 4]);
+    return key;
 }
 
 // Returns the first copy in the container whose CRC matches.
@@ -168,7 +147,8 @@ Save decrypt(View file) {
 
     // Plaintext is [u32 crc32][payload]; the CRC also tells us which key is right.
     for (Kind kind : {Kind::Profile, Kind::Settings}) {
-        const Bytes plain = xtea(cipher, kind, false);
+        Bytes plain(cipher.begin(), cipher.end());
+        xtea::decrypt(plain, deriveKey(kind));
         const View payload = View(plain).subspan(4, inner - 4);
         if (crc32(payload) == load32(plain.data()))
             return {kind, Bytes(payload.begin(), payload.end())};
@@ -189,7 +169,8 @@ Bytes encrypt(View payload, Kind kind) {
     put(out, 1, 4);
     put(out, plain.size() + 4, 4);
     put(out, inner, 4);
-    append(out, xtea(plain, kind, true));
+    xtea::encrypt(plain, deriveKey(kind));
+    append(out, plain);
     return kind == Kind::Settings ? out : wrap(out);
 }
 
