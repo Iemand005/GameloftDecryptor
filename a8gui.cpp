@@ -1,4 +1,5 @@
 // Win32 editor for Asphalt 8 saves and their decrypted text form.
+#include "a8cars.hpp"
 #include "a8text.hpp"
 
 #include <windows.h>
@@ -15,7 +16,8 @@ namespace {
 
 namespace txt = a8::text;
 
-enum : int { ID_APPLY = IDOK, ID_OPEN = 100, ID_SAVE, ID_SAVEAS, ID_EXIT, ID_LIST, ID_EDIT };
+enum : int { ID_APPLY = IDOK, ID_OPEN = 100, ID_SAVE, ID_SAVEAS, ID_EXIT, ID_LIST, ID_EDIT, ID_CARS,
+             ID_CARLIST, ID_CARID, ID_ADD, ID_REMOVE };
 
 HWND window, list, edit, button;
 txt::Document doc;
@@ -159,6 +161,120 @@ bool discard() {
     return answer == IDNO || (answer == IDYES && save(false));
 }
 
+// ---- Owned cars window -------------------------------------------------------
+
+HWND carWindow;
+
+a8::Entry* find(std::string_view name) {
+    for (a8::Entry& e : doc.entries)
+        if (e.name == name) return &e;
+    return nullptr;
+}
+
+std::uint32_t currentCar() {
+    const a8::Entry* e = find("currentPlayerCar");
+    return e && e->value.size() == 4 ? a8::cars::load32(e->value.data()) : ~0u;
+}
+
+void fillCars(const std::vector<a8::cars::Car>& cars) {
+    const HWND box = GetDlgItem(carWindow, ID_CARLIST);
+    SendMessageW(box, LB_RESETCONTENT, 0, 0);
+    for (const auto& c : cars) {
+        std::wstring s = L"Car ID " + std::to_wstring(a8::cars::id(c));
+        if (a8::cars::id(c) == currentCar()) s += L"  (current)";
+        SendMessageW(box, LB_ADDSTRING, 0, LPARAM(s.c_str()));
+    }
+}
+
+void changeCars(int command) {
+    a8::Entry& entry = *find("ownedCars");
+    auto cars = a8::cars::parse(entry.value);
+
+    if (command == ID_ADD) {
+        BOOL ok = FALSE;
+        const UINT carId = GetDlgItemInt(carWindow, ID_CARID, &ok, FALSE);
+        if (!ok) throw std::runtime_error("enter a numeric car ID");
+        for (const auto& c : cars)
+            if (a8::cars::id(c) == carId) throw std::runtime_error("car is already owned");
+        cars.push_back(a8::cars::make(carId));
+        SetDlgItemTextW(carWindow, ID_CARID, L"");
+    } else {
+        const auto i = SendDlgItemMessageW(carWindow, ID_CARLIST, LB_GETCURSEL, 0, 0);
+        if (i < 0 || i >= LRESULT(cars.size())) return;
+        if (a8::cars::id(cars[i]) == currentCar())
+            throw std::runtime_error("this is the current car; change currentPlayerCar first");
+        cars.erase(cars.begin() + i);
+    }
+
+    entry.value = a8::cars::serialize(cars);
+    dirty = true;
+    const int index = int(&entry - doc.entries.data());
+    setCell(index, 2);
+    if (index == row) show(row);
+    fillCars(cars);
+    title();
+}
+
+LRESULT CALLBACK carProc(HWND h, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_COMMAND) {
+        const int command = LOWORD(w);
+        try {
+            if (command == ID_ADD || command == ID_REMOVE) changeCars(command);
+        } catch (const std::exception& e) {
+            MessageBoxW(h, wide(e.what()).c_str(), L"Owned cars", MB_ICONWARNING);
+        }
+        if (command == IDCANCEL) SendMessageW(h, WM_CLOSE, 0, 0);
+        return 0;
+    }
+    if (message == WM_CLOSE) {
+        EnableWindow(window, TRUE);   // before destroying, so focus returns to us
+        DestroyWindow(h);
+        carWindow = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(h, message, w, l);
+}
+
+void openCars() {
+    if (!apply()) return;
+    const a8::Entry* entry = find("ownedCars");
+    std::vector<a8::cars::Car> cars;
+    try {
+        if (!entry || entry->type != 7) throw std::runtime_error("open a profile with ownedCars first");
+        cars = a8::cars::parse(entry->value);
+    } catch (const std::exception& e) {
+        error(e);
+        return;
+    }
+
+    const HINSTANCE app = GetModuleHandleW(nullptr);
+    carWindow = CreateWindowExW(WS_EX_DLGMODALFRAME, L"a8cars", L"Owned cars",
+                                WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                                CW_USEDEFAULT, 0, 300, 340, window, nullptr, app, nullptr);
+    RECT r;
+    GetWindowRect(window, &r);
+    SetWindowPos(carWindow, nullptr, r.left + 80, r.top + 80, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+
+    auto child = [&](const wchar_t* type, const wchar_t* text, DWORD style, int id,
+                     int x, int y, int width, int height) {
+        const HWND c = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
+                                       x, y, width, height, carWindow,
+                                       reinterpret_cast<HMENU>(INT_PTR(id)), app, nullptr);
+        SendMessageW(c, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+    };
+    child(L"LISTBOX", L"", WS_BORDER | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, ID_CARLIST, 10, 10, 264, 210);
+    child(L"STATIC", L"Car ID:", 0, 0, 10, 232, 50, 20);
+    child(L"EDIT", L"", WS_BORDER | ES_NUMBER, ID_CARID, 62, 228, 120, 24);
+    child(L"BUTTON", L"Add", BS_PUSHBUTTON, ID_ADD, 190, 228, 84, 24);
+    child(L"BUTTON", L"Remove selected", BS_PUSHBUTTON, ID_REMOVE, 10, 264, 130, 26);
+    child(L"BUTTON", L"Close", BS_PUSHBUTTON, IDCANCEL, 190, 264, 84, 26);
+    fillCars(cars);
+    EnableWindow(window, FALSE);
+    SetFocus(GetDlgItem(carWindow, ID_CARID));
+}
+
+// ---- Main window -------------------------------------------------------------
+
 void create() {
     const HINSTANCE app = GetModuleHandleW(nullptr);
     auto child = [&](const wchar_t* type, const wchar_t* text, DWORD style, int id) {
@@ -218,6 +334,7 @@ LRESULT CALLBACK proc(HWND h, UINT message, WPARAM w, LPARAM l) {
         }
         case ID_SAVE: save(false); break;
         case ID_SAVEAS: save(true); break;
+        case ID_CARS: openCars(); break;
         case ID_EXIT: SendMessageW(h, WM_CLOSE, 0, 0); break;
         }
         return 0;
@@ -252,6 +369,9 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int showCommand) {
     c.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
     c.lpszClassName = L"a8gui";
     RegisterClassW(&c);
+    c.lpfnWndProc = carProc;
+    c.lpszClassName = L"a8cars";
+    RegisterClassW(&c);
 
     const HMENU menu = CreateMenu(), fileMenu = CreatePopupMenu();
     AppendMenuW(fileMenu, MF_STRING, ID_OPEN, L"&Open...\tCtrl+O");
@@ -260,8 +380,9 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int showCommand) {
     AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(fileMenu, MF_STRING, ID_EXIT, L"E&xit");
     AppendMenuW(menu, MF_POPUP, UINT_PTR(fileMenu), L"&File");
+    AppendMenuW(menu, MF_STRING, ID_CARS, L"&Owned cars");
 
-    CreateWindowExW(0, c.lpszClassName, L"", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+    CreateWindowExW(0, L"a8gui", L"", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                     820, 600, nullptr, menu, app, nullptr);
     title();
     ShowWindow(window, showCommand);
@@ -276,9 +397,14 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int showCommand) {
     const HACCEL accelerators = CreateAcceleratorTableW(keys, 2);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0)
-        if (!TranslateAcceleratorW(window, accelerators, &m) && !IsDialogMessageW(window, &m)) {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
+    {
+        if (carWindow) {
+            if (IsDialogMessageW(carWindow, &m)) continue;
+        } else if (TranslateAcceleratorW(window, accelerators, &m) || IsDialogMessageW(window, &m)) {
+            continue;
         }
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
     return 0;
 }

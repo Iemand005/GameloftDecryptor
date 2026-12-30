@@ -46,6 +46,7 @@
     <ClCompile Include="asphalt8.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="a8cars.hpp" />
     <ClInclude Include="a8text.hpp" />
     <ClInclude Include="asphalt8.hpp" />
     <ClInclude Include="xtea.hpp" />
