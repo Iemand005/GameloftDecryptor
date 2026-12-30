@@ -2,28 +2,61 @@
 #include "a8cars.hpp"
 #include "a8text.hpp"
 
+// Per-monitor DPI APIs need Windows 10 1607 or newer.
+#undef WINVER
+#undef _WIN32_WINNT
+#define WINVER 0x0A00
+#define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
-
-#ifdef _MSC_VER
-#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' " \
-    "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
-#endif
 
 namespace {
 
 namespace txt = a8::text;
 
 enum : int { ID_APPLY = IDOK, ID_OPEN = 100, ID_SAVE, ID_SAVEAS, ID_EXIT, ID_LIST, ID_EDIT, ID_CARS,
-             ID_CARLIST, ID_CARID, ID_ADD, ID_REMOVE };
+             ID_CARLIST, ID_CARID, ID_ADD, ID_REMOVE, ID_CARLABEL };
 
 HWND window, list, edit, button;
 txt::Document doc;
 std::filesystem::path file;
 bool isText = false, dirty = false;
 int row = -1;
+UINT dpi = 96;
+HFONT font;
+
+int px(int v) { return MulDiv(v, dpi, 96); }   // 96-DPI units to pixels
+
+// Takes the window's DPI and gives its children the matching UI font.
+void rescale(HWND h) {
+    dpi = GetDpiForWindow(h);
+    NONCLIENTMETRICSW m{};
+    m.cbSize = sizeof m;
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof m, &m, 0, dpi);
+    const HFONT old = font;
+    font = CreateFontIndirectW(&m.lfMessageFont);
+    for (HWND c = GetWindow(h, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
+        SendMessageW(c, WM_SETFONT, WPARAM(font), TRUE);
+    if (old) DeleteObject(old);
+}
+
+// Moves to the rectangle Windows suggests in WM_DPICHANGED.
+void moveTo(HWND h, LPARAM l) {
+    const RECT& r = *reinterpret_cast<const RECT*>(l);
+    SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void layout() {
+    RECT r;
+    GetClientRect(window, &r);
+    const int width = r.right, height = r.bottom;
+    MoveWindow(list, 0, 0, width, height - px(40), TRUE);
+    MoveWindow(edit, px(8), height - px(33), width - px(112), px(26), TRUE);
+    MoveWindow(button, width - px(96), height - px(33), px(88), px(26), TRUE);
+}
 
 std::wstring wide(std::string_view s) {
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
@@ -215,7 +248,25 @@ void changeCars(int command) {
     title();
 }
 
+void layoutCars() {
+    auto place = [](int id, int x, int y, int width, int height) {
+        MoveWindow(GetDlgItem(carWindow, id), px(x), px(y), px(width), px(height), TRUE);
+    };
+    place(ID_CARLIST, 10, 10, 264, 210);
+    place(ID_CARLABEL, 10, 232, 50, 20);
+    place(ID_CARID, 62, 228, 120, 26);
+    place(ID_ADD, 190, 228, 84, 26);
+    place(ID_REMOVE, 10, 264, 130, 26);
+    place(IDCANCEL, 190, 264, 84, 26);
+}
+
 LRESULT CALLBACK carProc(HWND h, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_DPICHANGED) {
+        moveTo(h, l);
+        rescale(h);
+        layoutCars();
+        return 0;
+    }
     if (message == WM_COMMAND) {
         const int command = LOWORD(w);
         try {
@@ -230,6 +281,7 @@ LRESULT CALLBACK carProc(HWND h, UINT message, WPARAM w, LPARAM l) {
         EnableWindow(window, TRUE);   // before destroying, so focus returns to us
         DestroyWindow(h);
         carWindow = nullptr;
+        rescale(window);              // this window may be on another monitor
         return 0;
     }
     return DefWindowProcW(h, message, w, l);
@@ -250,24 +302,29 @@ void openCars() {
     const HINSTANCE app = GetModuleHandleW(nullptr);
     carWindow = CreateWindowExW(WS_EX_DLGMODALFRAME, L"a8cars", L"Owned cars",
                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                                CW_USEDEFAULT, 0, 300, 340, window, nullptr, app, nullptr);
+                                CW_USEDEFAULT, 0, 0, 0, window, nullptr, app, nullptr);
+
+    auto child = [&](const wchar_t* type, const wchar_t* text, DWORD style, int id) {
+        CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | style, 0, 0, 0, 0,
+                        carWindow, reinterpret_cast<HMENU>(INT_PTR(id)), app, nullptr);
+    };
+    child(L"LISTBOX", L"", WS_BORDER | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, ID_CARLIST);
+    child(L"STATIC", L"Car ID:", 0, ID_CARLABEL);
+    child(L"EDIT", L"", WS_BORDER | ES_NUMBER, ID_CARID);
+    child(L"BUTTON", L"Add", BS_PUSHBUTTON, ID_ADD);
+    child(L"BUTTON", L"Remove selected", BS_PUSHBUTTON, ID_REMOVE);
+    child(L"BUTTON", L"Close", BS_PUSHBUTTON, IDCANCEL);
+
+    // Size for the DPI of the monitor the owner is on.
     RECT r;
     GetWindowRect(window, &r);
-    SetWindowPos(carWindow, nullptr, r.left + 80, r.top + 80, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
-
-    auto child = [&](const wchar_t* type, const wchar_t* text, DWORD style, int id,
-                     int x, int y, int width, int height) {
-        const HWND c = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
-                                       x, y, width, height, carWindow,
-                                       reinterpret_cast<HMENU>(INT_PTR(id)), app, nullptr);
-        SendMessageW(c, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-    };
-    child(L"LISTBOX", L"", WS_BORDER | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, ID_CARLIST, 10, 10, 264, 210);
-    child(L"STATIC", L"Car ID:", 0, 0, 10, 232, 50, 20);
-    child(L"EDIT", L"", WS_BORDER | ES_NUMBER, ID_CARID, 62, 228, 120, 24);
-    child(L"BUTTON", L"Add", BS_PUSHBUTTON, ID_ADD, 190, 228, 84, 24);
-    child(L"BUTTON", L"Remove selected", BS_PUSHBUTTON, ID_REMOVE, 10, 264, 130, 26);
-    child(L"BUTTON", L"Close", BS_PUSHBUTTON, IDCANCEL, 190, 264, 84, 26);
+    RECT size{0, 0, MulDiv(284, GetDpiForWindow(window), 96), MulDiv(300, GetDpiForWindow(window), 96)};
+    AdjustWindowRectExForDpi(&size, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE,
+                             WS_EX_DLGMODALFRAME, GetDpiForWindow(window));
+    SetWindowPos(carWindow, nullptr, r.left + 80, r.top + 80,
+                 size.right - size.left, size.bottom - size.top, SWP_NOZORDER);
+    rescale(carWindow);
+    layoutCars();
     fillCars(cars);
     EnableWindow(window, FALSE);
     SetFocus(GetDlgItem(carWindow, ID_CARID));
@@ -286,15 +343,14 @@ void create() {
     button = child(L"BUTTON", L"Apply", BS_DEFPUSHBUTTON, ID_APPLY);
     SendMessageW(edit, EM_SETLIMITTEXT, 0, 0);
     ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
-    for (HWND h : {list, edit, button})
-        SendMessageW(h, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+    rescale(window);
 
     const wchar_t* names[] = {L"Name", L"Type", L"Value"};
     const int widths[] = {260, 70, 420};
     for (int i = 0; i < 3; ++i) {
         LVCOLUMNW c{};
         c.mask = LVCF_TEXT | LVCF_WIDTH;
-        c.cx = widths[i];
+        c.cx = px(widths[i]);
         c.pszText = const_cast<wchar_t*>(names[i]);
         ListView_InsertColumn(list, i, &c);
     }
@@ -308,11 +364,16 @@ LRESULT CALLBACK proc(HWND h, UINT message, WPARAM w, LPARAM l) {
         window = h;
         create();
         return 0;
-    case WM_SIZE: {
-        const int width = LOWORD(l), height = HIWORD(l);
-        MoveWindow(list, 0, 0, width, height - 36, TRUE);
-        MoveWindow(edit, 6, height - 30, width - 102, 24, TRUE);
-        MoveWindow(button, width - 90, height - 30, 84, 24, TRUE);
+    case WM_SIZE:
+        layout();
+        return 0;
+    case WM_DPICHANGED: {
+        const UINT old = dpi;
+        moveTo(h, l);
+        rescale(h);
+        for (int i = 0; i < 3; ++i)   // keep any widths the user dragged
+            ListView_SetColumnWidth(list, i, MulDiv(ListView_GetColumnWidth(list, i), dpi, old));
+        layout();
         return 0;
     }
     case WM_NOTIFY: {
@@ -383,7 +444,8 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int showCommand) {
     AppendMenuW(menu, MF_STRING, ID_CARS, L"&Owned cars");
 
     CreateWindowExW(0, L"a8gui", L"", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                    820, 600, nullptr, menu, app, nullptr);
+                    CW_USEDEFAULT, 0, nullptr, menu, app, nullptr);
+    SetWindowPos(window, nullptr, 0, 0, px(820), px(600), SWP_NOMOVE | SWP_NOZORDER);
     title();
     ShowWindow(window, showCommand);
 

@@ -51,5 +51,8 @@
     <ClInclude Include="asphalt8.hpp" />
     <ClInclude Include="xtea.hpp" />
   </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="a8gui.manifest" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
