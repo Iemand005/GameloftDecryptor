@@ -1,0 +1,23 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "a8gui", "a8gui.vcxproj", "{BEBC9F89-F7DC-5D13-B4AF-080E7BDEB3B8}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "a8tool", "a8tool.vcxproj", "{6FEA3FCA-0534-5F41-8EF3-F3D2FAF383C7}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{BEBC9F89-F7DC-5D13-B4AF-080E7BDEB3B8}.Debug|x64.ActiveCfg = Debug|x64
+		{BEBC9F89-F7DC-5D13-B4AF-080E7BDEB3B8}.Debug|x64.Build.0 = Debug|x64
+		{BEBC9F89-F7DC-5D13-B4AF-080E7BDEB3B8}.Release|x64.ActiveCfg = Release|x64
+		{BEBC9F89-F7DC-5D13-B4AF-080E7BDEB3B8}.Release|x64.Build.0 = Release|x64
+		{6FEA3FCA-0534-5F41-8EF3-F3D2FAF383C7}.Debug|x64.ActiveCfg = Debug|x64
+		{6FEA3FCA-0534-5F41-8EF3-F3D2FAF383C7}.Debug|x64.Build.0 = Debug|x64
+		{6FEA3FCA-0534-5F41-8EF3-F3D2FAF383C7}.Release|x64.ActiveCfg = Release|x64
+		{6FEA3FCA-0534-5F41-8EF3-F3D2FAF383C7}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+EndGlobal
